@@ -1565,7 +1565,7 @@ mod tests {
         fs::create_dir_all(&hooks_dir).unwrap();
 
         // Hook that sleeps forever
-        create_script(&hooks_dir, "post-build", "#!/bin/sh\nsleep 300\n");
+        create_script(&hooks_dir, "post-build", "#!/bin/sh\nexec sleep 300\n");
 
         let manifest = discover_hooks(tmp.path(), None);
         let hook = &manifest.hooks[0];
