@@ -46,29 +46,213 @@ fn slugify_heading(text: &str) -> String {
     out
 }
 
-/// Compute the URL fragment for a wikilink/transclusion target's `#section` part so a
-/// `[[page#Section]]` link lands on the section, not the page top. The fragment is the
-/// slugified heading id emitted by [`inject_heading_ids`], so the two always agree.
+/// Return the page portion and URL fragment of a wikilink target.
 ///
-/// Returns `""` when the target has no `#section`, an empty section, or a `#^block-id`
-/// reference (the page-body render emits no anchor for block refs, so a fragment there
-/// would be a dead link — left page-level instead).
-fn link_fragment(target: &str) -> String {
-    match target.split_once('#') {
-        Some((_, section)) => {
-            let section = section.trim();
-            if section.is_empty() || section.starts_with('^') {
-                return String::new();
-            }
+/// Block references use the vault's `[[Page^block-id]]` grammar. The legacy
+/// `[[Page#^block-id]]` spelling is retained because older render paths
+/// accepted it. Both forms point at an explicit `^block-id` anchor, avoiding
+/// collisions with heading ids; normal `#Heading` references continue to use the
+/// slugified heading id emitted by [`inject_heading_ids`].
+fn wikilink_destination(target: &str) -> (&str, String) {
+    let target = target.trim();
+    if let Some((page, block_id)) = block_reference(target) {
+        return (page, block_fragment(block_id));
+    }
+
+    match target.find('#') {
+        Some(hash_pos) => {
+            let page = target[..hash_pos].trim();
+            let section = target[hash_pos + 1..].trim();
             let slug = slugify_heading(section);
             if slug.is_empty() {
-                String::new()
+                (page, String::new())
             } else {
-                format!("#{slug}")
+                (page, format!("#{slug}"))
             }
         }
-        None => String::new(),
+        None => (target, String::new()),
     }
+}
+
+fn block_reference(target: &str) -> Option<(&str, &str)> {
+    let target = target.trim();
+    let hash_pos = target.find('#');
+    if let Some(caret_pos) = target
+        .find('^')
+        .filter(|&caret| hash_pos.is_none_or(|hash| caret < hash))
+    {
+        let page = target[..caret_pos].trim();
+        let block_id = target[caret_pos + 1..].trim();
+        if is_block_id(block_id) {
+            return Some((page, block_id));
+        }
+    }
+    let (page, section) = target.split_once('#')?;
+    let block_id = section.trim().strip_prefix('^')?;
+    is_block_id(block_id).then_some((page.trim(), block_id))
+}
+
+fn wikilink_display<'a>(target: &'a str, alias: Option<&'a str>) -> &'a str {
+    alias
+        .or_else(|| block_reference(target).map(|(page, _)| page))
+        .unwrap_or(target)
+        .trim()
+}
+
+fn block_fragment(block_id: &str) -> String {
+    format!("#^{}", urlencoding(block_id))
+}
+
+/// Compute the URL fragment for a wikilink/transclusion target.
+fn link_fragment(target: &str) -> String {
+    wikilink_destination(target).1
+}
+
+/// An Obsidian block identifier is an ASCII alphanumeric or hyphen token.
+/// Keeping this recogniser identical to the scanner's accepted identifier
+/// shape makes the generated HTML id safe to emit without further escaping.
+fn is_block_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+}
+
+/// Split a marker already recognised by the scanner from the tail of its text
+/// event. Recognition happens before rendering so a caret in a link label,
+/// inline HTML, or other nested syntax cannot create an invalid nested anchor.
+fn split_recognised_block_id_annotation<'a>(text: &'a str, block_id: &str) -> Option<&'a str> {
+    let body = text.strip_suffix(block_id)?.strip_suffix('^')?;
+    if !body.is_empty() && !body.ends_with(char::is_whitespace) {
+        return None;
+    }
+    Some(body.trim_end())
+}
+
+/// Preserve Markdown text while replacing a scanner-recognised trailing
+/// block-id annotation with a scroll target. Block-id annotations are
+/// metadata, not prose, so they are deliberately absent from rendered pages.
+fn push_event_with_block_anchor<'a>(
+    events: &mut Vec<Event<'a>>,
+    event: Event<'a>,
+    block_id: Option<&str>,
+) {
+    match event {
+        Event::Text(text) => {
+            if let Some(block_id) = block_id {
+                if let Some(body) = split_recognised_block_id_annotation(&text, block_id) {
+                    if !body.is_empty() {
+                        events.push(Event::Text(CowStr::Boxed(body.to_owned().into_boxed_str())));
+                    }
+                    events.push(Event::Html(block_anchor_html(block_id).into()));
+                    return;
+                }
+            }
+            events.push(Event::Text(text));
+        }
+        other => events.push(other),
+    }
+}
+
+fn block_ids_by_end_line<'a>(
+    content: &str,
+    source_events: &[(Event<'a>, std::ops::Range<usize>)],
+) -> HashMap<usize, Vec<String>> {
+    crate::scanner::build_merkle_leaves(content, source_events)
+        .into_iter()
+        .filter_map(|leaf| {
+            leaf.block_id
+                .map(|block_id| (leaf.end_line as usize, block_id))
+        })
+        .fold(HashMap::new(), |mut block_ids, (line, block_id)| {
+            block_ids.entry(line).or_default().push(block_id);
+            block_ids
+        })
+}
+
+fn standalone_block_marker<'a>(
+    content: &'a str,
+    range: &std::ops::Range<usize>,
+) -> Option<&'a str> {
+    let marker = content.get(range.clone())?.trim();
+    marker
+        .strip_prefix('^')
+        .filter(|block_id| is_block_id(block_id))
+}
+
+fn block_anchor_html(block_id: &str) -> String {
+    format!("<a id=\"^{block_id}\" class=\"line-anchor\"></a>")
+}
+
+fn collect_events_with_anchors<'a>(
+    content: &str,
+    source_events: Vec<(Event<'a>, std::ops::Range<usize>)>,
+    line_starts: &[usize],
+    frontmatter_lines: usize,
+) -> Vec<Event<'a>> {
+    let block_ids = block_ids_by_end_line(content, &source_events);
+    let mut events = Vec::new();
+    let mut anchored_lines = HashSet::new();
+    let mut standalone_marker: Option<String> = None;
+
+    for (event, range) in source_events {
+        // Note: we intentionally do NOT match Tag::List(_) here. Placing
+        // the injected line-anchor <a> after a list-start event makes it
+        // a direct child of <ul>/<ol>, which fails WCAG / axe list-children
+        // checks. The Tag::Item branch below still places an anchor inside
+        // the first <li> so deep-linking to a list still works.
+        let is_block_start = matches!(
+            &event,
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::Item)
+        );
+        let paragraph_ends = matches!(&event, Event::End(TagEnd::Paragraph));
+        let new_standalone_marker = if matches!(&event, Event::Start(Tag::Paragraph)) {
+            standalone_block_marker(content, &range).map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        let event_end_line =
+            line_starts.partition_point(|&start| start <= range.end.saturating_sub(1));
+        let recognised_block_id = match &event {
+            Event::Text(text) => block_ids.get(&event_end_line).and_then(|block_ids| {
+                block_ids
+                    .iter()
+                    .find(|block_id| split_recognised_block_id_annotation(text, block_id).is_some())
+                    .map(String::as_str)
+            }),
+            _ => None,
+        };
+        let standalone_marker_text = match (&event, standalone_marker.as_deref()) {
+            (Event::Text(text), Some(block_id)) => text.trim().strip_prefix('^') == Some(block_id),
+            _ => false,
+        };
+
+        if new_standalone_marker.is_some() {
+            events.push(event);
+        } else if !standalone_marker_text {
+            push_event_with_block_anchor(&mut events, event, recognised_block_id);
+        }
+
+        if is_block_start {
+            // 1-based line number in the original file (accounting for frontmatter).
+            let line =
+                line_starts.partition_point(|&start| start <= range.start) + frontmatter_lines;
+            if anchored_lines.insert(line) {
+                events.push(Event::Html(
+                    format!("<a id=\"line-{line}\" class=\"line-anchor\"></a>").into(),
+                ));
+            }
+        }
+        if let Some(block_id) = new_standalone_marker {
+            standalone_marker = Some(block_id.clone());
+            events.push(Event::Html(block_anchor_html(&block_id).into()));
+        }
+        if paragraph_ends {
+            standalone_marker = None;
+        }
+    }
+
+    events
 }
 
 /// Walk `events` and populate `id` on every `Tag::Heading` whose id is
@@ -150,6 +334,7 @@ pub fn render_to_html(
         | Options::ENABLE_GFM
         | Options::ENABLE_DEFINITION_LIST;
     let parser = Parser::new_ext(&stripped, options);
+    let source_events: Vec<_> = parser.into_offset_iter().collect();
 
     let wikilink_re = Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
 
@@ -158,30 +343,7 @@ pub fn render_to_html(
         .chain(stripped.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
 
-    // Collect events with line anchors injected after block-start events
-    let mut events: Vec<Event> = Vec::new();
-    let mut anchored_lines: HashSet<usize> = HashSet::new();
-    for (event, range) in parser.into_offset_iter() {
-        // Note: we intentionally do NOT match Tag::List(_) here. Placing
-        // the injected line-anchor <a> after a list-start event makes it
-        // a direct child of <ul>/<ol>, which fails WCAG / axe list-children
-        // checks. The Tag::Item branch below still places an anchor inside
-        // the first <li> so deep-linking to a list still works.
-        let is_block_start = matches!(
-            &event,
-            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::Item)
-        );
-        events.push(event);
-        if is_block_start {
-            // 1-based line number in the original file (accounting for frontmatter)
-            let line = line_starts.partition_point(|&s| s <= range.start) + fm_lines;
-            if anchored_lines.insert(line) {
-                events.push(Event::Html(
-                    format!("<a id=\"line-{line}\" class=\"line-anchor\"></a>").into(),
-                ));
-            }
-        }
-    }
+    let mut events = collect_events_with_anchors(&stripped, source_events, &line_starts, fm_lines);
 
     inject_heading_ids(&mut events);
 
@@ -413,29 +575,31 @@ fn replace_wikilinks_in_segment_preview(
 ) -> String {
     re.replace_all(segment, |caps: &regex::Captures| {
         let inner = &caps[1];
-        let (target, display) = if let Some(pipe_pos) = inner.find('|') {
-            (&inner[..pipe_pos], &inner[pipe_pos + 1..])
+        let (target, alias) = if let Some(pipe_pos) = inner.find('|') {
+            (&inner[..pipe_pos], Some(&inner[pipe_pos + 1..]))
         } else {
-            (inner, inner)
+            (inner, None)
         };
-        let page = target.split('#').next().unwrap_or(target).trim();
-        let display = html_escape(display.trim());
+        let (page, fragment) = wikilink_destination(target);
+        let display = html_escape(wikilink_display(target, alias));
         let slug = lookup_normalized(slug_map, page).map(|v| v.as_str());
 
         if let Some(slug) = slug {
             format!(
-                r#"<a href="{root_path}{href}/{index_file}" class="link link-primary">{display}</a>"#,
+                r#"<a href="{root_path}{href}/{index_file}{fragment}" class="link link-primary">{display}</a>"#,
                 root_path = root_path,
                 href = urlencoding(slug),
                 index_file = index_file,
+                fragment = fragment,
                 display = display,
             )
         } else {
             format!(
-                r#"<a href="{root_path}{href}/{index_file}" class="link-error">{display}</a>"#,
+                r#"<a href="{root_path}{href}/{index_file}{fragment}" class="link-error">{display}</a>"#,
                 root_path = root_path,
                 href = urlencoding(page),
                 index_file = index_file,
+                fragment = fragment,
                 display = display,
             )
         }
@@ -575,15 +739,13 @@ fn replace_wikilinks_in_segment(
 ) -> String {
     re.replace_all(segment, |caps: &regex::Captures| {
         let inner = &caps[1];
-        let (target, display) = if let Some(pipe_pos) = inner.find('|') {
-            (&inner[..pipe_pos], &inner[pipe_pos + 1..])
+        let (target, alias) = if let Some(pipe_pos) = inner.find('|') {
+            (&inner[..pipe_pos], Some(&inner[pipe_pos + 1..]))
         } else {
-            (inner, inner)
+            (inner, None)
         };
-        // Strip heading/block refs for page resolution; keep the `#section` for the href.
-        let page = target.split('#').next().unwrap_or(target).trim();
-        let fragment = link_fragment(target);
-        let display = html_escape(display.trim());
+        let (page, fragment) = wikilink_destination(target);
+        let display = html_escape(wikilink_display(target, alias));
         // Look up slug by normalized page-name match (case-insensitive, with
         // hyphens/underscores/spaces equivalent) so multi-word targets resolve
         // the same way the graph resolver / `zetl check` do (issue #66).
@@ -646,6 +808,7 @@ pub fn render_to_html_with_visibility(
         | Options::ENABLE_GFM
         | Options::ENABLE_DEFINITION_LIST;
     let parser = Parser::new_ext(&stripped, options);
+    let source_events: Vec<_> = parser.into_offset_iter().collect();
 
     let wikilink_re = Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
 
@@ -653,28 +816,7 @@ pub fn render_to_html_with_visibility(
         .chain(stripped.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
 
-    let mut events: Vec<Event> = Vec::new();
-    let mut anchored_lines: HashSet<usize> = HashSet::new();
-    for (event, range) in parser.into_offset_iter() {
-        // Note: we intentionally do NOT match Tag::List(_) here. Placing
-        // the injected line-anchor <a> after a list-start event makes it
-        // a direct child of <ul>/<ol>, which fails WCAG / axe list-children
-        // checks. The Tag::Item branch below still places an anchor inside
-        // the first <li> so deep-linking to a list still works.
-        let is_block_start = matches!(
-            &event,
-            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::BlockQuote(_) | Tag::Item)
-        );
-        events.push(event);
-        if is_block_start {
-            let line = line_starts.partition_point(|&s| s <= range.start) + fm_lines;
-            if anchored_lines.insert(line) {
-                events.push(Event::Html(
-                    format!("<a id=\"line-{line}\" class=\"line-anchor\"></a>").into(),
-                ));
-            }
-        }
-    }
+    let mut events = collect_events_with_anchors(&stripped, source_events, &line_starts, fm_lines);
 
     inject_heading_ids(&mut events);
 
@@ -768,14 +910,13 @@ fn replace_wikilinks_visibility_segment(
 ) -> String {
     re.replace_all(segment, |caps: &regex::Captures| {
         let inner = &caps[1];
-        let (target, display) = if let Some(pipe_pos) = inner.find('|') {
-            (&inner[..pipe_pos], &inner[pipe_pos + 1..])
+        let (target, alias) = if let Some(pipe_pos) = inner.find('|') {
+            (&inner[..pipe_pos], Some(&inner[pipe_pos + 1..]))
         } else {
-            (inner, inner)
+            (inner, None)
         };
-        let page = target.split('#').next().unwrap_or(target).trim();
-        let fragment = link_fragment(target);
-        let display = html_escape(display.trim());
+        let (page, fragment) = wikilink_destination(target);
+        let display = html_escape(wikilink_display(target, alias));
 
         // Check if page is denied (normalized page-name lookup)
         let denied_style = lookup_normalized(denied_pages, page).copied();
@@ -788,30 +929,33 @@ fn replace_wikilinks_visibility_segment(
                 DeniedLinkStyle::GrayedOut => {
                     // transparent mode: grayed-out link, title visible, click → 403
                     format!(
-                        r#"<a href="{root_path}{href}/{index_file}" class="wikilink wikilink-denied-transparent" style="opacity:0.5;color:gray;" title="Access denied">{display}</a>"#,
+                        r#"<a href="{root_path}{href}/{index_file}{fragment}" class="wikilink wikilink-denied-transparent" style="opacity:0.5;color:gray;" title="Access denied">{display}</a>"#,
                         root_path = root_path,
                         href = urlencoding(href_slug),
                         index_file = index_file,
+                        fragment = fragment,
                         display = display,
                     )
                 }
                 DeniedLinkStyle::Locked => {
                     // mixed mode: lock icon, title visible, click → 403 (REQ-020-054)
                     format!(
-                        "<a href=\"{root_path}{href}/{index_file}\" class=\"wikilink wikilink-denied-locked\" title=\"This page is restricted. Click to request access.\">\u{1f512} {display}</a>",
+                        "<a href=\"{root_path}{href}/{index_file}{fragment}\" class=\"wikilink wikilink-denied-locked\" title=\"This page is restricted. Click to request access.\">\u{1f512} {display}</a>",
                         root_path = root_path,
                         href = urlencoding(href_slug),
                         index_file = index_file,
+                        fragment = fragment,
                         display = display,
                     )
                 }
                 DeniedLinkStyle::DeadLink => {
                     // hidden mode: dead link, indistinguishable from nonexistent
                     format!(
-                        r#"<a href="{root_path}{href}/{index_file}" class="link-error wikilink wikilink-dead">{display}</a>"#,
+                        r#"<a href="{root_path}{href}/{index_file}{fragment}" class="link-error wikilink wikilink-dead">{display}</a>"#,
                         root_path = root_path,
                         href = urlencoding(href_slug),
                         index_file = index_file,
+                        fragment = fragment,
                         display = display,
                     )
                 }
@@ -1379,13 +1523,113 @@ mod tests {
     }
 
     #[test]
+    fn issue78_block_wikilinks_deep_link_to_rendered_block_anchor() {
+        let mut slug_map = HashMap::new();
+        slug_map.insert(
+            "Performance".to_string(),
+            "architecture/performance".to_string(),
+        );
+
+        let source_html = render_to_html("See [[Performance^perf-numbers]].", &slug_map, "/", "");
+        assert!(
+            source_html.contains(r#"href="/architecture/performance/#^perf-numbers""#),
+            "block reference should retain a fragment for its target anchor; got: {source_html}"
+        );
+        assert!(
+            source_html.contains(r#">Performance</a>"#),
+            "the block reference should display its page title without source metadata; got: {source_html}"
+        );
+
+        let target_html = render_to_html(
+            "The performance targets are measured at p99.\n\n^perf-numbers\n",
+            &HashMap::new(),
+            "/",
+            "",
+        );
+        assert!(
+            target_html.contains(r#"<a id="^perf-numbers" class="line-anchor"></a>"#),
+            "the declared block id should render as a scroll target; got: {target_html}"
+        );
+        assert!(
+            !target_html.contains(">^perf-numbers<"),
+            "the source-only block-id annotation should not leak into rendered content; got: {target_html}"
+        );
+    }
+
+    #[test]
+    fn block_anchor_namespace_avoids_heading_id_collisions() {
+        let html = render_to_html(
+            "## Summary\n\nThe detailed summary. ^summary\n",
+            &HashMap::new(),
+            "/",
+            "",
+        );
+        assert!(html.contains(r#"<h2 id="summary">"#), "got: {html}");
+        assert!(
+            html.contains(r#"<a id="^summary" class="line-anchor"></a>"#),
+            "block targets must not duplicate heading ids; got: {html}"
+        );
+    }
+
+    #[test]
+    fn block_marker_recognition_respects_markdown_block_boundaries() {
+        let invalid_html = render_to_html(
+            "[read ^note](https://example.test)\n",
+            &HashMap::new(),
+            "/",
+            "",
+        );
+        assert!(
+            !invalid_html.contains(r#"id="^note""#),
+            "a caret inside a link label is not a block marker; got: {invalid_html}"
+        );
+
+        let valid_html = render_to_html(
+            "[read](https://example.test) ^note\n",
+            &HashMap::new(),
+            "/",
+            "",
+        );
+        assert!(
+            valid_html.contains(r#"id="^note""#),
+            "a marker at the end of its Markdown block should render; got: {valid_html}"
+        );
+    }
+
+    #[test]
+    fn block_reference_fragments_survive_preview_and_visibility_rendering() {
+        let mut slug_map = HashMap::new();
+        slug_map.insert("Performance".to_string(), "performance".to_string());
+        let preview = render_preview_html("[[Performance^targets]]", &slug_map, "/", "");
+        assert!(
+            preview.contains(r#"href="/performance/#^targets""#),
+            "preview link should retain its block fragment; got: {preview}"
+        );
+
+        let mut denied_pages = HashMap::new();
+        denied_pages.insert("Performance".to_string(), DeniedLinkStyle::GrayedOut);
+        let visibility_html = render_to_html_with_visibility(
+            "[[Performance^targets]]",
+            &slug_map,
+            &denied_pages,
+            "/",
+            "",
+        );
+        assert!(
+            visibility_html.contains(r#"href="/performance/#^targets""#),
+            "visibility-aware links should retain their block fragment; got: {visibility_html}"
+        );
+    }
+
+    #[test]
     fn link_fragment_rules() {
         assert_eq!(link_fragment("page#Mission"), "#mission");
         assert_eq!(link_fragment("page#Two Words"), "#two-words");
         assert_eq!(link_fragment("page"), "");
         assert_eq!(link_fragment("page#"), "");
-        // block refs get no body anchor → no fragment (avoids a dead link)
-        assert_eq!(link_fragment("page#^block-1"), "");
+        assert_eq!(link_fragment("page^block-1"), "#^block-1");
+        // Keep accepting the spelling emitted by older web clients.
+        assert_eq!(link_fragment("page#^block-1"), "#^block-1");
     }
 
     #[test]
