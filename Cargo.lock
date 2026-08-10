@@ -7797,7 +7797,7 @@ dependencies = [
 [[package]]
 name = "spindle-core"
 version = "0.3.0"
-source = "git+https://codeberg.org/anuna/spindle-rust.git#f7ec81c6b158eeccea7b0a5c6ae372e4369326ff"
+source = "git+https://codeberg.org/anuna/spindle-rust.git#11887a3252682ff104900d8c387ca1166f0f6a74"
 dependencies = [
  "chrono",
  "derive_more 1.0.0",
@@ -7814,7 +7814,7 @@ dependencies = [
 [[package]]
 name = "spindle-parser"
 version = "0.3.0"
-source = "git+https://codeberg.org/anuna/spindle-rust.git#f7ec81c6b158eeccea7b0a5c6ae372e4369326ff"
+source = "git+https://codeberg.org/anuna/spindle-rust.git#11887a3252682ff104900d8c387ca1166f0f6a74"
 dependencies = [
  "chrono",
  "nom 8.0.0",

@@ -104,6 +104,7 @@ fn block_fragment(block_id: &str) -> String {
 }
 
 /// Compute the URL fragment for a wikilink/transclusion target.
+#[cfg(test)]
 fn link_fragment(target: &str) -> String {
     wikilink_destination(target).1
 }
