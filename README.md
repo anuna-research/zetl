@@ -221,6 +221,7 @@ zetl search "pattern" --regex
 # Validate vault
 zetl -d ./my-vault check
 zetl check --dead-links --fail-on error   # cwd is vault
+zetl check --anchors                    # unresolved [[Page#Heading]] targets only
 zetl check --spl                        # SPL diagnostics only
 zetl check --drift                      # detect SPL changes since last theory build
 
@@ -261,6 +262,11 @@ zetl -d ./my-vault build                                 # generates dist/
 zetl -d ./my-vault build --out-dir site                  # custom output directory
 zetl -d ./my-vault build --theme paper                   # build with custom theme
 ```
+
+For a short, stable target inside a longer heading, add an explicit Markdown
+heading id and link its identifier: `### OQ-501: Question text {#oq-501}` then
+`[[Page#OQ-501]]`. `zetl check --anchors` reports the exact `{#id}` suggestion
+when an anchor cannot be found.
 
 ### History commands
 

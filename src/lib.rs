@@ -1,5 +1,6 @@
 #[cfg(feature = "reason")]
 pub mod acl;
+pub mod anchor_lints;
 pub mod assets;
 pub mod cache;
 pub mod cap;

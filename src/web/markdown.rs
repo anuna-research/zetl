@@ -28,7 +28,7 @@ fn lookup_normalized<'a, V>(map: &'a HashMap<String, V>, page: &str) -> Option<&
 /// characters (punctuation, whitespace, emoji) become separators. Returns
 /// an empty string for headings whose text slugifies to nothing (e.g.
 /// all-punctuation); callers should skip id assignment in that case.
-fn slugify_heading(text: &str) -> String {
+pub fn slugify_heading(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut prev_dash = true;
     for ch in text.chars() {
@@ -314,6 +314,44 @@ fn inject_heading_ids(events: &mut [Event<'_>]) {
     }
 }
 
+fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_SMART_PUNCTUATION
+        | Options::ENABLE_MATH
+        | Options::ENABLE_GFM
+        | Options::ENABLE_DEFINITION_LIST
+}
+
+/// Return the heading IDs a document will have in the rendered web page.
+///
+/// This deliberately uses the same parser options, block-anchor processing,
+/// explicit heading attributes, and duplicate disambiguation as
+/// [`render_to_html`]. It is the shared source of truth for anchor linting.
+pub fn rendered_heading_ids(content: &str) -> HashSet<String> {
+    let stripped = strip_frontmatter(content);
+    let fm_lines = frontmatter_line_count(content);
+    let source_events: Vec<_> = Parser::new_ext(&stripped, markdown_options())
+        .into_offset_iter()
+        .collect();
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(stripped.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let mut events = collect_events_with_anchors(&stripped, source_events, &line_starts, fm_lines);
+    inject_heading_ids(&mut events);
+
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Start(Tag::Heading { id: Some(id), .. }) => Some(id.into_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Render markdown content to HTML, rewriting `[[wikilinks]]` into `<a>` tags.
 /// `slug_map` maps resolved page names to their URL slugs (e.g. "Scanner" → "architecture/Scanner").
 /// Links whose target is not in `slug_map` get `class="link-error"`.
@@ -325,16 +363,7 @@ pub fn render_to_html(
 ) -> String {
     let stripped = strip_frontmatter(content);
     let fm_lines = frontmatter_line_count(content);
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION
-        | Options::ENABLE_MATH
-        | Options::ENABLE_GFM
-        | Options::ENABLE_DEFINITION_LIST;
-    let parser = Parser::new_ext(&stripped, options);
+    let parser = Parser::new_ext(&stripped, markdown_options());
     let source_events: Vec<_> = parser.into_offset_iter().collect();
 
     let wikilink_re = Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
@@ -363,16 +392,7 @@ pub fn render_to_html(
 /// Render a short preview (first ~200 chars of meaningful content) for tooltip.
 pub fn render_preview(content: &str) -> String {
     let content = strip_frontmatter(content);
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION
-        | Options::ENABLE_MATH
-        | Options::ENABLE_GFM
-        | Options::ENABLE_DEFINITION_LIST;
-    let parser = Parser::new_ext(&content, options);
+    let parser = Parser::new_ext(&content, markdown_options());
 
     let mut text = String::new();
     let mut in_code_block = false;
@@ -415,16 +435,7 @@ pub fn render_preview_html(
     index_file: &str,
 ) -> String {
     let content = strip_frontmatter(content);
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION
-        | Options::ENABLE_MATH
-        | Options::ENABLE_GFM
-        | Options::ENABLE_DEFINITION_LIST;
-    let parser = Parser::new_ext(&content, options);
+    let parser = Parser::new_ext(&content, markdown_options());
 
     let wikilink_re = Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
 
@@ -799,16 +810,7 @@ pub fn render_to_html_with_visibility(
 ) -> String {
     let stripped = strip_frontmatter(content);
     let fm_lines = frontmatter_line_count(content);
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION
-        | Options::ENABLE_MATH
-        | Options::ENABLE_GFM
-        | Options::ENABLE_DEFINITION_LIST;
-    let parser = Parser::new_ext(&stripped, options);
+    let parser = Parser::new_ext(&stripped, markdown_options());
     let source_events: Vec<_> = parser.into_offset_iter().collect();
 
     let wikilink_re = Regex::new(r"\[\[([^\[\]]+)\]\]").unwrap();
