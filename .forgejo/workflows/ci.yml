@@ -60,6 +60,18 @@ jobs:
           cargo fmt --version
           cargo clippy --version
 
+      # Cargo runs test binaries serially, which makes the project's many
+      # integration-test targets the long pole of a CI run. nextest schedules
+      # tests across those binaries concurrently. Use the official prebuilt
+      # 0.9-series binary rather than compiling the runner from source.
+      - name: Install cargo-nextest
+        run: |
+          set -euo pipefail
+          install_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$install_dir"
+          curl -LsSf https://get.nexte.st/0.9/linux | tar zxf - -C "$install_dir"
+          cargo nextest --version
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -100,8 +112,14 @@ jobs:
       - name: Check helper contracts across Rust, Python, and JavaScript
         run: make helper-contracts
 
-      - name: Test Rust
-        run: cargo test --verbose --locked
+      # A CX43 has shared CPU resources. Six process slots use its available
+      # parallelism while leaving headroom for the OS and its concurrent build
+      # work; Cargo's default runner would instead run test binaries serially.
+      # nextest does not execute doctests, so retain Cargo for that surface.
+      - name: Test Rust in parallel
+        run: |
+          cargo nextest run --locked --no-fail-fast --test-threads 6
+          cargo test --doc --locked
 
       - name: Check formatting and lints
         run: |
