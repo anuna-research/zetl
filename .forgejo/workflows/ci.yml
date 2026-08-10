@@ -121,10 +121,11 @@ jobs:
           cargo nextest run --locked --no-fail-fast --test-threads 6
           cargo test --doc --locked
 
-      - name: Check formatting and lints
-        run: |
-          cargo fmt --check
-          cargo clippy --locked -- -D warnings
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked -- -D warnings
 
       - name: Check generated AST reference documentation
         run: cargo run --locked -p zetl-ast-reference-gen -- --check
