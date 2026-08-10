@@ -1,11 +1,14 @@
 name: zetl-ci
 
-# Forgejo Actions replacement for .woodpecker/ci.yaml.  Keep the same
-# push/PR coverage and make the project-specific gates explicit so a green
-# status means the generated docs, extension fixtures, ecosystem matrix, NFR
-# checks, and hostile-diff corpus all still agree with the implementation.
+# Forgejo Actions replacement for .woodpecker/ci.yaml. Run each candidate once
+# as a pull request, then again only after it reaches main; running push and PR
+# jobs for every feature-branch commit would oversubscribe the self-hosted
+# runner. The project-specific gates make a green status mean the generated
+# docs, extension fixtures, ecosystem matrix, NFR checks, and hostile-diff
+# corpus all still agree with the implementation.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
