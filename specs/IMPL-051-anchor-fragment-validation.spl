@@ -1,0 +1,53 @@
+;; IMPL-051 — dependency-ordered execution plan for SPEC-051.
+
+(meta plan
+  (id "IMPL-051")
+  (title "Anchor Fragment Validation")
+  (status "completed")
+  (spec "SPEC-051")
+  (description "Validate resolved wikilink heading fragments using the exact rendered heading-id set, expose diagnostics through zetl check, and document explicit heading ids."))
+
+(given task-anchor-contract)
+(given task-anchor-tests)
+(given task-anchor-implementation)
+(given task-anchor-cli)
+(given task-anchor-verify)
+(given completed-anchor-contract)
+(given completed-anchor-tests)
+(given completed-anchor-implementation)
+(given completed-anchor-cli)
+(given completed-anchor-verify)
+
+(meta task-anchor-contract
+  (description "Record the validation contract, renderer-equivalence rule, CLI behaviour, and author remediation in SPEC-051.")
+  (acceptance "SPEC-051 contains REQ-5101..5103, CON-5101, TEST-5101..5103, and explicit-id guidance."))
+(meta task-anchor-tests
+  (description "Add red coverage for generated, missing, and explicit heading identifiers plus command filtering and failure status.")
+  (acceptance "The new tests fail before anchor validation is implemented."))
+(meta task-anchor-implementation
+  (description "Derive target heading identifiers with the same implementation used by the renderer and report unresolved resolved-page fragments.")
+  (acceptance "Missing anchors are errors; valid generated and explicit ids are accepted; dead pages are not duplicated."))
+(meta task-anchor-cli
+  (description "Wire --anchors, table and JSON output, summary counts, CI failure behaviour, and actionable {#id} help text into zetl check.")
+  (acceptance "zetl check --anchors exposes only anchor diagnostics and default check fails for them."))
+(meta task-anchor-verify
+  (description "Run focused tests, command-level validation, formatting, clippy, and the Selfsame vault anchor check.")
+  (acceptance "Focused tests and project gates pass; the Selfsame report identifies its currently invalid short semantic fragments."))
+
+(always r-ready-anchor-tests
+  (and task-anchor-tests completed-anchor-contract)
+  ready-anchor-tests)
+(always r-ready-anchor-implementation
+  (and task-anchor-implementation completed-anchor-tests)
+  ready-anchor-implementation)
+(always r-ready-anchor-cli
+  (and task-anchor-cli completed-anchor-implementation)
+  ready-anchor-cli)
+(always r-ready-anchor-verify
+  (and task-anchor-verify completed-anchor-cli)
+  ready-anchor-verify)
+
+(meta r-ready-anchor-tests (source "SPEC-051-anchor-fragment-validation#TEST-5101"))
+(meta r-ready-anchor-implementation (source "SPEC-051-anchor-fragment-validation#REQ-5101"))
+(meta r-ready-anchor-cli (source "SPEC-051-anchor-fragment-validation#REQ-5103"))
+(meta r-ready-anchor-verify (source "SPEC-051-anchor-fragment-validation#TEST-5103"))

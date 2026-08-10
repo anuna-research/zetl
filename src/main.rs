@@ -1871,6 +1871,7 @@ fn cmd_backlinks(
 fn cmd_check(
     cli: &Cli,
     show_dead_links: bool,
+    show_anchors: bool,
     show_orphans: bool,
     show_syntax: bool,
     show_spl: bool,
@@ -1886,10 +1887,25 @@ fn cmd_check(
     let pipeline = run_pipeline(cli)?;
 
     // If none of the flags are set, show all
-    let show_all = !show_dead_links && !show_orphans && !show_syntax && !show_spl && !show_drift;
+    let show_all = !show_dead_links
+        && !show_anchors
+        && !show_orphans
+        && !show_syntax
+        && !show_spl
+        && !show_drift;
 
     let dead = if show_all || show_dead_links {
         pipeline.graph.dead_links()
+    } else {
+        vec![]
+    };
+
+    let anchor_diagnostics = if show_all || show_anchors {
+        zetl::anchor_lints::validate_anchor_links(
+            &pipeline.files,
+            &pipeline.file_index,
+            &pipeline.vault_root,
+        )?
     } else {
         vec![]
     };
@@ -2014,6 +2030,7 @@ fn cmd_check(
     #[derive(Serialize)]
     struct CheckSummary {
         dead_links: usize,
+        anchor_errors: usize,
         orphans: usize,
         syntax_errors: usize,
         spl_errors: usize,
@@ -2031,6 +2048,7 @@ fn cmd_check(
     #[derive(Serialize)]
     struct CheckOutput {
         dead_links: Vec<zetl::graph::DeadLink>,
+        anchor_diagnostics: Vec<zetl::anchor_lints::AnchorDiagnostic>,
         orphans: Vec<zetl::graph::Orphan>,
         syntax_errors: Vec<zetl::types::Diagnostic>,
         spl_diagnostics: Vec<zetl::types::Diagnostic>,
@@ -2052,6 +2070,7 @@ fn cmd_check(
 
     let summary = CheckSummary {
         dead_links: dead.len(),
+        anchor_errors: anchor_diagnostics.len(),
         orphans: orphan_list.len(),
         syntax_errors: diagnostics.len(),
         spl_errors: spl_diagnostics
@@ -2077,6 +2096,7 @@ fn cmd_check(
 
     let output = CheckOutput {
         dead_links: dead,
+        anchor_diagnostics,
         orphans: orphan_list,
         syntax_errors: diagnostics,
         spl_diagnostics,
@@ -2100,6 +2120,23 @@ fn cmd_check(
                     ]);
                 }
                 println!("Dead Links:");
+                println!("{table}");
+                println!();
+            }
+
+            if !output.anchor_diagnostics.is_empty() {
+                let mut table = Table::new();
+                table.set_header(vec!["Source", "Line", "Target", "Fragment", "Message"]);
+                for diagnostic in &output.anchor_diagnostics {
+                    table.add_row(vec![
+                        Cell::new(&diagnostic.source),
+                        Cell::new(diagnostic.line),
+                        Cell::new(&diagnostic.target),
+                        Cell::new(format!("#{}", diagnostic.fragment)),
+                        Cell::new(&diagnostic.message),
+                    ]);
+                }
+                println!("Anchor Diagnostics:");
                 println!("{table}");
                 println!();
             }
@@ -2195,6 +2232,10 @@ fn cmd_check(
                     Cell::new(output.summary.dead_links),
                 ]);
                 sum_table.add_row(vec![
+                    Cell::new("Anchor errors"),
+                    Cell::new(output.summary.anchor_errors),
+                ]);
+                sum_table.add_row(vec![
                     Cell::new("Orphan pages"),
                     Cell::new(output.summary.orphans),
                 ]);
@@ -2240,6 +2281,7 @@ fn cmd_check(
             }
 
             if output.dead_links.is_empty()
+                && output.anchor_diagnostics.is_empty()
                 && output.orphans.is_empty()
                 && output.syntax_errors.is_empty()
                 && output.spl_diagnostics.is_empty()
@@ -2325,6 +2367,7 @@ fn cmd_check(
 
     // Determine exit code based on fail_on level
     let has_errors = !output.dead_links.is_empty()
+        || !output.anchor_diagnostics.is_empty()
         || !output.orphans.is_empty()
         || output
             .syntax_errors
@@ -11690,6 +11733,7 @@ fn main() -> anyhow::Result<()> {
         } => cmd_backlinks(&cli, page, *fuzzy, *context, *depth, *with_conclusions),
         Command::Check {
             dead_links,
+            anchors,
             orphans,
             syntax,
             spl,
@@ -11699,6 +11743,7 @@ fn main() -> anyhow::Result<()> {
         } => cmd_check(
             &cli,
             *dead_links,
+            *anchors,
             *orphans,
             *syntax,
             *spl,

@@ -191,14 +191,17 @@ pub enum Command {
         with_conclusions: bool,
     },
 
-    /// Validate: report dead links, orphans, syntax errors, and SPL diagnostics
+    /// Validate links, heading anchors, orphans, syntax errors, and SPL diagnostics
     #[command(
-        after_help = "Examples:\n  zetl check                   Full vault health check\n  zetl check --dead-links      Show only broken links\n  zetl check --orphans          Show only unlinked pages"
+        after_help = "Examples:\n  zetl check                   Full vault health check\n  zetl check --dead-links      Show only broken links\n  zetl check --anchors         Show only unresolved heading anchors\n  zetl check --orphans         Show only unlinked pages\n\nAnchor authoring:\n  Link the full target heading, or give a short stable heading an explicit ID:\n  ### OQ-501: Question text {#oq-501}\n  Then link it as [[Page#OQ-501]]."
     )]
     Check {
         /// Show only dead links
         #[arg(long)]
         dead_links: bool,
+        /// Show only unresolved heading anchors; add `{#id}` to make a short stable target
+        #[arg(long)]
+        anchors: bool,
         /// Show only orphan pages
         #[arg(long)]
         orphans: bool,
