@@ -1,0 +1,190 @@
+name: zetl-ci
+
+# Forgejo Actions replacement for .woodpecker/ci.yaml.  Keep the same
+# push/PR coverage and make the project-specific gates explicit so a green
+# status means the generated docs, extension fixtures, ecosystem matrix, NFR
+# checks, and hostile-diff corpus all still agree with the implementation.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Rust, helpers, and project gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # zetl's integration-test binaries are large (notably Tantivy and
+      # vendored OpenSSL). Debug information and incremental state are useful
+      # locally, but only exhaust a one-shot runner's disk quota.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The git.anuna.io runner image is intentionally minimal. Install the C
+      # toolchain Cargo build scripts need, plus the runtimes used by the
+      # Rust/Python/JavaScript helper-contract suite.
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "This workflow requires an Ubuntu/Debian runner with apt-get." >&2
+            exit 1
+          fi
+          SUDO=""; command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl file python3
+
+      # Do not assume a host Rust install: the self-hosted runner may only
+      # provide Node and Git. rust-toolchain.toml selects stable, while these
+      # components supply the formatting and lint gates below.
+      - name: Ensure Rust and CI components
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain stable --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/zetl-ast-js/package-lock.json
+
+      - name: Show helper runtimes
+        run: |
+          node --version
+          npm --version
+          python3 --version
+
+      # Cache downloads and compiled artifacts only. The lockfiles are both
+      # part of the key: a helper dependency bump changes the contract suite
+      # just as materially as a Rust dependency bump.
+      - name: Cache Cargo downloads and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-zetl-${{ hashFiles('Cargo.lock', 'tools/zetl-ast-js/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-zetl-
+
+      # npm ci makes the JS helper used by the cross-language tests exactly the
+      # locked dependency graph, rather than whatever npm resolves on the day.
+      - name: Install JavaScript helper dependencies
+        run: npm ci --prefix tools/zetl-ast-js
+
+      - name: Build and test the JavaScript helper
+        run: |
+          make helper-js-build
+          make helper-js-test
+
+      - name: Check helper contracts across Rust, Python, and JavaScript
+        run: make helper-contracts
+
+      - name: Test Rust
+        run: cargo test --verbose --locked
+
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+
+      - name: Check generated AST reference documentation
+        run: cargo run --locked -p zetl-ast-reference-gen -- --check
+
+      - name: Check canonical extension HTML fixtures
+        run: make ext-golden
+
+      - name: Check ecosystem feature combinations
+        run: make eco-features-check
+
+      - name: Check ecosystem matrix
+        run: make eco-matrix-check
+
+      - name: Run default NFR gates
+        run: |
+          make nfr-gates
+          make nfr-gates-033
+
+      - name: Run translator round-trip properties
+        run: make translator-roundtrip
+
+      - name: Run the malicious-diff audit corpus
+        run: make audit-corpus
+
+  windows-cross-check:
+    name: Windows cross-compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # This only validates cfg(windows) code paths. Stripping debug data keeps
+      # the cross-target build inside the self-hosted runner's disk budget.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cross-compilation dependencies
+        run: |
+          set -euo pipefail
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "This workflow requires an Ubuntu/Debian runner with apt-get." >&2
+            exit 1
+          fi
+          SUDO=""; command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl file perl gcc-mingw-w64-x86-64
+
+      - name: Ensure Rust and the Windows GNU target
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain stable --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-pc-windows-gnu
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-zetl-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-zetl-windows-
+
+      # Matches the feature set in the Windows release build, but stops at
+      # cargo check so every PR gets platform coverage without packaging a
+      # release artifact.
+      - name: Check Windows-specific code paths
+        run: >-
+          cargo check --locked --features "reason,history,mcp,vendored-openssl"
+          --target x86_64-pc-windows-gnu
